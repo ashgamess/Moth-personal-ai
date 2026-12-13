@@ -1,0 +1,99 @@
+name: MOTH CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: moth-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  security:
+    uses: ./.github/workflows/security-sast.yml
+
+  python:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          enable-cache: true
+      - name: Install test dependencies
+        run: uv sync --locked --extra dev --extra server --extra browser --extra inference-cloud --extra inference-google --extra tools-search
+      - name: Check formatting and lint
+        run: |
+          uv run ruff check src/ tests/
+          uv run ruff format --check src/ tests/
+      - name: Run offline feature tests
+        run: >-
+          uv run pytest -q
+          tests/core/test_config_paths.py
+          tests/learning/spec_search/test_paths.py
+          tests/engine/test_ollama.py
+          tests/engine/test_ollama_models.py
+          tests/engine/test_ollama_runtime_options.py
+          tests/server/test_approval_routes.py
+          tests/server/test_auth_middleware.py
+          tests/agents/test_scheduler.py
+          tests/scheduler
+          tests/skills/test_skills.py
+          tests/skills/test_manager.py
+          tests/skills/test_loader_markdown.py
+          tests/skills/test_parser.py
+          tests/skills/test_security.py
+          tests/tools/test_browser.py
+          tests/tools/test_browser_axtree.py
+          tests/speech/test_voice_io.py
+          tests/speech/test_voice_selection.py
+          tests/speech/test_voice_streaming.py
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install pinned npm
+        run: npm install --global npm@11.19.0
+      - run: npm ci
+      - name: Audit production dependencies
+        run: npm audit --audit-level=high
+      - run: npm test
+      - run: npm run build
+
+  package:
+    runs-on: ubuntu-latest
+    needs: [security, python, frontend]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v10.3.3
+      - name: Build Python wheel and source archive
+        run: uv build
+      - uses: actions/upload-artifact@v7
+        with:
+          name: moth-python-distributions
+          path: dist/*
+          if-no-files-found: error
